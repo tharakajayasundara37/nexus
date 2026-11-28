@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server';
 const { connectToMongo, getMongoStatus } = require('../../../../lib/mongodb');
 const { RunwayLook } = require('../../../../lib/models');
-const { saveBase64Image } = require('../../../../lib/upload-helper');
 
 function normalizeKitItems(rawItems) {
   if (!Array.isArray(rawItems)) return [];
@@ -12,7 +11,7 @@ function normalizeKitItems(rawItems) {
       title: String(it.title).trim(),
       categoryLabel: String(it.categoryLabel || 'SHIRTS').trim().toUpperCase(),
       price: Math.max(0, Number(it.price) || 0),
-      image: it.image ? saveBase64Image(it.image, 'kit_piece') : '',
+      image: it.image ? String(it.image).trim() : '',
       sizes: Array.isArray(it.sizes) && it.sizes.length ? it.sizes : ['S', 'M', 'L', 'XL'],
       pinLeft: String(it.pinLeft || '48%'),
       pinTop: String(it.pinTop || (idx === 0 ? '34%' : idx === 1 ? '62%' : '88%')),
@@ -23,7 +22,7 @@ export async function PUT(req, { params }) {
   try {
     const { id: lookId } = await params;
     const updates = await req.json();
-    if (updates.image) updates.image = saveBase64Image(updates.image, 'runway_dummy');
+    if (updates.image) updates.image = String(updates.image).trim();
     if (Array.isArray(updates.kitItems)) {
       updates.kitItems = normalizeKitItems(updates.kitItems);
     }

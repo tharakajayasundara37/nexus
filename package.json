@@ -9,9 +9,11 @@
     "start": "next start -p 3457"
   },
   "dependencies": {
+    "@imgly/background-removal": "^1.7.0",
     "dotenv": "^18.0.10",
     "mongoose": "^9.12.3",
     "next": "^16.0.0",
+    "onnxruntime-web": "^1.21.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   }

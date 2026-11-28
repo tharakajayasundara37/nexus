@@ -1,9 +1,17 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
+import { compressImageForUpload, removeBackgroundAndNormalizeInBrowser } from '../lib/browser-bg-removal';
 
 export default function NexusPageRenderer({ pageData }) {
   const hostRef = useRef(null);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined' && pageData?.name === 'admin') {
+      window.nexusCompressImageForUpload = compressImageForUpload;
+      window.nexusRemoveBackgroundInBrowser = removeBackgroundAndNormalizeInBrowser;
+    }
+  }, [pageData?.name]);
 
   useEffect(() => {
     let cancelled = false;
