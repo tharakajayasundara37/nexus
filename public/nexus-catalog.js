@@ -604,6 +604,333 @@
   // Expose globally
   window.NexusCatalog = NexusCatalog;
 
+  // Shared client-side hanger & clip stripper for archive cards (/shirts, /trousers) and Quick View
+  const HANGER_FREE_CACHE = (typeof window !== 'undefined' && (window.__nexusHangerFreeCache = window.__nexusHangerFreeCache || {})) || {};
+
+  function stripHangerPixelsOnCanvas(img, category) {
+    const natW = img.naturalWidth || img.width;
+    const natH = img.naturalHeight || img.height;
+    if (!natW || !natH) return null;
+
+    const scale = Math.min(1, 600 / Math.max(natW, natH));
+    const w = Math.max(1, Math.round(natW * scale));
+    const h = Math.max(1, Math.round(natH * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0, w, h);
+
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const data = imgData.data;
+
+    let minY = h, maxY = -1;
+    const rowLeft = new Int32Array(h).fill(-1);
+    const rowRight = new Int32Array(h).fill(-1);
+    const rowSpan = new Int32Array(h);
+
+    for (let y = 0; y < h; y++) {
+      let lx = -1, rx = -1;
+      const off = y * w * 4;
+      for (let x = 0; x < w; x++) {
+        if (data[off + x * 4 + 3] > 35) {
+          if (lx === -1) lx = x;
+          rx = x;
+        }
+      }
+      if (lx !== -1) {
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+        rowLeft[y] = lx;
+        rowRight[y] = rx;
+        rowSpan[y] = rx - lx + 1;
+      }
+    }
+
+    if (maxY <= minY) return null;
+    const gh = maxY - minY + 1;
+
+    const midSpans = [];
+    for (let y = minY + Math.floor(gh * 0.36); y <= minY + Math.floor(gh * 0.62); y++) {
+      if (rowSpan[y] > 0) midSpans.push(rowSpan[y]);
+    }
+    if (!midSpans.length) return null;
+    midSpans.sort((a, b) => a - b);
+    const bodyW = midSpans[Math.floor(midSpans.length / 2)];
+    if (bodyW < 24) return null;
+
+    let topMaxSpan = 0;
+    const stemCheckEnd = minY + Math.max(4, Math.floor(gh * 0.06));
+    for (let y = minY; y < stemCheckEnd; y++) {
+      if (rowSpan[y] > topMaxSpan) topMaxSpan = rowSpan[y];
+    }
+    if (topMaxSpan >= bodyW * 0.22) {
+      return null;
+    }
+
+    if (category === 'trousers') {
+      const refYStart = minY + Math.floor(gh * 0.22);
+      const refYEnd = minY + Math.floor(gh * 0.30);
+      let lumaSum = 0, lumaCnt = 0;
+      const cxRef = rowLeft[refYStart] >= 0 ? Math.floor((rowLeft[refYStart] + rowRight[refYStart]) / 2) : Math.floor(w / 2);
+      const halfRef = Math.max(8, Math.floor(bodyW * 0.14));
+      for (let y = refYStart; y <= refYEnd; y++) {
+        for (let x = Math.max(0, cxRef - halfRef); x <= Math.min(w - 1, cxRef + halfRef); x++) {
+          const i = (y * w + x) * 4;
+          if (data[i + 3] > 60) {
+            lumaSum += 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+            lumaCnt++;
+          }
+        }
+      }
+      const fabricLuma = lumaCnt ? (lumaSum / lumaCnt) : 80;
+
+      let waistY = minY + Math.round(gh * 0.126);
+      const walkStart = minY + Math.floor(gh * 0.28);
+      const walkEnd = minY + Math.floor(gh * 0.095);
+      for (let y = walkStart; y >= walkEnd; y--) {
+        const lx = rowLeft[y], rx = rowRight[y];
+        const span = rowSpan[y];
+        if (lx < 0 || span < bodyW * 0.45) {
+          waistY = y + 2;
+          break;
+        }
+        const pad = Math.max(4, Math.floor(span * 0.22));
+        let solid = 0, total = 0, woodHits = 0, rowLumaSum = 0, rowChromaSum = 0;
+        for (let x = lx + pad; x <= rx - pad; x++) {
+          total++;
+          const i = (y * w + x) * 4;
+          if (data[i + 3] > 50) {
+            solid++;
+            const r = data[i], g = data[i + 1], b = data[i + 2];
+            const lu = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            const ch = Math.max(r, g, b) - Math.min(r, g, b);
+            rowLumaSum += lu;
+            rowChromaSum += ch;
+            if (r > g && g > b && (r - b) >= 20 && r >= 120 && r <= 230) woodHits++;
+          }
+        }
+        const fillRatio = total ? solid / total : 0;
+        const avgLu = solid ? rowLumaSum / solid : 0;
+        const avgCh = solid ? rowChromaSum / solid : 0;
+        const isGapOrWood =
+          fillRatio < 0.65 ||
+          (solid > 0 && woodHits / solid > 0.35 && fabricLuma < 145) ||
+          (fabricLuma > 180 && avgLu < fabricLuma - 35 && avgCh < 20) ||
+          (fabricLuma < 120 && avgLu > 165 && avgCh < 22);
+        if (isGapOrWood) {
+          waistY = y + 2;
+          break;
+        }
+      }
+
+      waistY = Math.max(minY + Math.round(gh * 0.118), Math.min(minY + Math.round(gh * 0.162), waistY));
+
+      for (let y = 0; y < waistY; y++) {
+        const off = y * w * 4;
+        for (let x = 0; x < w; x++) data[off + x * 4 + 3] = 0;
+      }
+
+      const clipEndY = Math.min(h - 1, waistY + Math.round(gh * 0.046));
+      const refSampleY = Math.min(h - 1, clipEndY + 3);
+      const refLx = rowLeft[refSampleY] >= 0 ? rowLeft[refSampleY] : rowLeft[waistY];
+      const refRx = rowRight[refSampleY] >= 0 ? rowRight[refSampleY] : rowRight[waistY];
+      const refSpan = Math.max(20, (refRx - refLx) + 1);
+      const cornerW = Math.max(6, Math.round(refSpan * 0.22));
+      for (let y = waistY; y <= clipEndY; y++) {
+        const lx = rowLeft[y], rx = rowRight[y];
+        if (lx < 0) continue;
+        for (let x = lx; x <= rx; x++) {
+          if (x > refLx + cornerW && x < refRx - cornerW) continue;
+          const i = (y * w + x) * 4;
+          if (data[i + 3] === 0) continue;
+          if (x < refLx || x > refRx) {
+            data[i + 3] = 0;
+            continue;
+          }
+          const r = data[i], g = data[i + 1], b = data[i + 2];
+          const lu = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          const ch = Math.max(r, g, b) - Math.min(r, g, b);
+          if (ch < 28 && Math.abs(lu - fabricLuma) > 24) {
+            const belowIdx = (refSampleY * w + x) * 4;
+            if (data[belowIdx + 3] > 140) {
+              data[i] = data[belowIdx];
+              data[i + 1] = data[belowIdx + 1];
+              data[i + 2] = data[belowIdx + 2];
+              data[i + 3] = data[belowIdx + 3];
+            } else {
+              data[i + 3] = 0;
+            }
+          }
+        }
+      }
+    } else {
+      let collarStartY = minY + Math.round(gh * 0.13);
+      for (let y = minY; y < minY + Math.floor(gh * 0.28); y++) {
+        if (rowSpan[y] >= bodyW * 0.20) {
+          collarStartY = y;
+          break;
+        }
+      }
+      for (let y = 0; y < Math.max(0, collarStartY - 2); y++) {
+        const off = y * w * 4;
+        for (let x = 0; x < w; x++) data[off + x * 4 + 3] = 0;
+      }
+
+      const midCollarY = Math.min(h - 1, collarStartY + Math.round(gh * 0.04));
+      const neckCx = rowLeft[midCollarY] >= 0
+        ? Math.floor((rowLeft[midCollarY] + rowRight[midCollarY]) / 2)
+        : Math.floor(w / 2);
+
+      const archHalfW = Math.min(92, Math.max(40, Math.round(bodyW * 0.19)));
+      const archEndY = Math.min(h - 1, minY + Math.round(gh * 0.23));
+      const seedEndY = Math.min(archEndY, collarStartY + Math.round(gh * 0.075));
+      const seedHalfW = Math.max(18, Math.round(bodyW * 0.07));
+
+      const isHangerPixel = (idx) => {
+        if (data[idx + 3] < 25) return false;
+        const r = data[idx], g = data[idx + 1], b = data[idx + 2];
+        const ch = Math.max(r, g, b) - Math.min(r, g, b);
+        const isWood = r > g && g >= b && (r - b) >= 16 && r >= 62 && r <= 228;
+        const isChrome = ch < 22 && r >= 75 && r <= 238;
+        return isWood || isChrome;
+      };
+
+      const visited = new Uint8Array(w * h);
+      const queue = [];
+      for (let y = Math.max(0, collarStartY - 2); y <= seedEndY; y++) {
+        for (let x = Math.max(0, neckCx - seedHalfW); x <= Math.min(w - 1, neckCx + seedHalfW); x++) {
+          const pIdx = y * w + x;
+          if (!visited[pIdx] && isHangerPixel(pIdx * 4)) {
+            visited[pIdx] = 1;
+            queue.push(pIdx);
+          }
+        }
+      }
+
+      let head = 0;
+      const toErase = [];
+      while (head < queue.length) {
+        const pIdx = queue[head++];
+        toErase.push(pIdx);
+        const px = pIdx % w;
+        const py = (pIdx - px) / w;
+        const nbrs = [pIdx - 1, pIdx + 1, pIdx - w, pIdx + w];
+        for (let k = 0; k < 4; k++) {
+          const nIdx = nbrs[k];
+          if (nIdx < 0 || nIdx >= w * h || visited[nIdx]) continue;
+          const nx = nIdx % w;
+          const ny = (nIdx - nx) / w;
+          if (Math.abs(nx - px) > 1) continue;
+          if (ny < collarStartY - 2 || ny > archEndY || Math.abs(nx - neckCx) > archHalfW) continue;
+          if (isHangerPixel(nIdx * 4)) {
+            visited[nIdx] = 1;
+            queue.push(nIdx);
+          }
+        }
+      }
+
+      for (let k = 0; k < toErase.length; k++) {
+        data[toErase[k] * 4 + 3] = 0;
+      }
+      for (let k = 0; k < toErase.length; k++) {
+        const pIdx = toErase[k];
+        const px = pIdx % w;
+        const py = (pIdx - px) / w;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = px + dx, ny = py + dy;
+            if (nx < 0 || nx >= w || ny < collarStartY - 2 || ny > archEndY) continue;
+            if (Math.abs(nx - neckCx) > archHalfW) continue;
+            const nOff = (ny * w + nx) * 4;
+            if (data[nOff + 3] > 0 && data[nOff + 3] < 220) {
+              data[nOff + 3] = 0;
+            }
+          }
+        }
+      }
+    }
+
+    let cMinX = w, cMinY = h, cMaxX = -1, cMaxY = -1;
+    for (let y = 0; y < h; y++) {
+      const off = y * w * 4;
+      for (let x = 0; x < w; x++) {
+        if (data[off + x * 4 + 3] > 25) {
+          if (x < cMinX) cMinX = x;
+          if (x > cMaxX) cMaxX = x;
+          if (y < cMinY) cMinY = y;
+          if (y > cMaxY) cMaxY = y;
+        }
+      }
+    }
+    if (cMaxX < cMinX || cMaxY < cMinY) return null;
+
+    ctx.putImageData(imgData, 0, 0);
+    const cw = cMaxX - cMinX + 1;
+    const ch = cMaxY - cMinY + 1;
+    const padX = Math.max(8, Math.round(cw * 0.05));
+    const padY = Math.max(8, Math.round(ch * 0.04));
+
+    const out = document.createElement('canvas');
+    out.width = cw + padX * 2;
+    out.height = ch + padY * 2;
+    out.getContext('2d').drawImage(canvas, cMinX, cMinY, cw, ch, padX, padY, cw, ch);
+    const webp = out.toDataURL('image/webp', 0.92);
+    return (webp && webp.startsWith('data:image/webp')) ? webp : out.toDataURL('image/png');
+  }
+
+  function applyToImage(imgEl, rawSrc, category) {
+    if (!imgEl || !rawSrc) return;
+    const cat = category || 'shirts';
+    const cacheKey = cat + '::' + rawSrc;
+    if (HANGER_FREE_CACHE[cacheKey]) {
+      imgEl.src = HANGER_FREE_CACHE[cacheKey];
+      imgEl.style.opacity = '1';
+      return;
+    }
+    imgEl.style.transition = imgEl.style.transition || 'opacity 0.22s ease';
+    imgEl.style.opacity = '0';
+    const probe = new Image();
+    probe.crossOrigin = 'anonymous';
+    probe.onload = function() {
+      try {
+        const stripped = stripHangerPixelsOnCanvas(probe, cat);
+        const finalSrc = stripped || rawSrc;
+        HANGER_FREE_CACHE[cacheKey] = finalSrc;
+        imgEl.src = finalSrc;
+      } catch (err) {
+        imgEl.src = rawSrc;
+      }
+      imgEl.style.opacity = '1';
+    };
+    probe.onerror = function() {
+      imgEl.src = rawSrc;
+      imgEl.style.opacity = '1';
+    };
+    probe.src = rawSrc;
+  }
+
+  function applyToContainer(container, category) {
+    if (!container) return;
+    container.querySelectorAll('img').forEach(function(imgEl) {
+      if (imgEl.dataset.hangerApplied === '1') return;
+      const rawSrc = imgEl.getAttribute('data-hanger-src') || imgEl.getAttribute('src');
+      if (!rawSrc || rawSrc.startsWith('data:image/webp')) return;
+      imgEl.setAttribute('data-hanger-src', rawSrc);
+      imgEl.dataset.hangerApplied = '1';
+      applyToImage(imgEl, rawSrc, category);
+    });
+  }
+
+  if (typeof window !== 'undefined') {
+    window.NexusHangerStrip = {
+      stripOnCanvas: stripHangerPixelsOnCanvas,
+      applyToImage: applyToImage,
+      applyToContainer: applyToContainer
+    };
+  }
+
   // Multi-tab listeners
   if (catalogBroadcast) {
     catalogBroadcast.onmessage = function(ev) {
