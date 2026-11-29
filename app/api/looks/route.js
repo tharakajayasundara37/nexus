@@ -5,17 +5,21 @@ const { RunwayLook } = require('../../../lib/models');
 function normalizeKitItems(rawItems) {
   if (!Array.isArray(rawItems)) return [];
   return rawItems
-    .filter((it) => it && String(it.title || '').trim())
-    .map((it, idx) => ({
-      id: String(it.id || 'kit-' + Date.now().toString(36) + '-' + idx),
-      title: String(it.title).trim(),
-      categoryLabel: String(it.categoryLabel || 'SHIRTS').trim().toUpperCase(),
-      price: Math.max(0, Number(it.price) || 0),
-      image: it.image ? String(it.image).trim() : '',
-      sizes: Array.isArray(it.sizes) && it.sizes.length ? it.sizes : ['S', 'M', 'L', 'XL'],
-      pinLeft: String(it.pinLeft || '48%'),
-      pinTop: String(it.pinTop || (idx === 0 ? '34%' : idx === 1 ? '62%' : '88%')),
-    }));
+    .filter((it) => it && (String(it.title || '').trim() || it.image || Number(it.price) > 0))
+    .map((it, idx) => {
+      const cat = String(it.categoryLabel || 'SHIRTS').trim().toUpperCase();
+      const fallbackTitle = cat === 'TROUSERS' ? 'Tailored Trousers' : cat === 'SHOES' ? 'Footwear' : 'Atelier Piece';
+      return {
+        id: String(it.id || 'kit-' + Date.now().toString(36) + '-' + idx),
+        title: String(it.title || '').trim() || fallbackTitle,
+        categoryLabel: cat,
+        price: Math.round(Math.max(0, Number(it.price) || 0) * 100) / 100,
+        image: it.image ? String(it.image).trim() : '',
+        sizes: Array.isArray(it.sizes) && it.sizes.length ? it.sizes : ['S', 'M', 'L', 'XL'],
+        pinLeft: String(it.pinLeft || '48%'),
+        pinTop: String(it.pinTop || (idx === 0 ? '34%' : idx === 1 ? '62%' : '88%')),
+      };
+    });
 }
 
 export async function GET() {
