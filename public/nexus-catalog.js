@@ -10,8 +10,85 @@
   const ORDERS_KEY = 'nexus_live_orders_v1';
   const SETTINGS_KEY = 'nexus_admin_settings_v1';
 
-  // Master Seed Catalog (Shirts are managed dynamically via Database / Admin)
+  // Master Seed Catalog (Immediate offline/initial fallback until live MongoDB cloud sync completes)
   const DEFAULT_PRODUCTS = [
+    // --- SHIRTS & TOPS (RAIL COMPATIBLE FALLBACKS) ---
+    {
+      id: 'seed-shirt-beige-utility',
+      title: 'Beige Double Pocket Utility Overshirt',
+      category: 'shirts',
+      categoryLabel: 'Shirts & Tops',
+      price: 129.00,
+      discountPercent: 0,
+      sku: 'NX-SH-0001',
+      stock: 30,
+      sizes: ['S', 'M', 'L', 'XL'],
+      image: 'rail_assets/shirts_cutouts/beige_utility_front.png',
+      frontView: 'rail_assets/shirts_cutouts/beige_utility_front.png',
+      sideView: 'rail_assets/shirts_cutouts/beige_utility_side.png',
+      hangerType: 'master_front_hanger_official.png',
+      hangerDefault: true,
+      description: 'Structured brushed cotton overshirt with dual chest utility pockets and relaxed dropped shoulders.',
+      badge: 'New Collection',
+      createdAt: '2026-11-20T10:00:00.000Z'
+    },
+    {
+      id: 'seed-shirt-black-hoodie',
+      title: 'Obsidian Heavyweight Fleece Hoodie',
+      category: 'shirts',
+      categoryLabel: 'Shirts & Tops',
+      price: 129.00,
+      discountPercent: 0,
+      sku: 'NX-SH-0002',
+      stock: 28,
+      sizes: ['S', 'M', 'L', 'XL'],
+      image: 'rail_assets/shirts_cutouts/black_hoodie_front.png',
+      frontView: 'rail_assets/shirts_cutouts/black_hoodie_front.png',
+      sideView: 'rail_assets/shirts_cutouts/black_hoodie_side.png',
+      hangerType: 'master_front_hanger_official.png',
+      hangerDefault: true,
+      description: '520gsm French terry boxy pullover hoodie in matte obsidian with structured double-layered hood.',
+      badge: 'Signature Fleece',
+      createdAt: '2026-11-20T10:15:00.000Z'
+    },
+    {
+      id: 'seed-shirt-brown-short',
+      title: 'Espresso Pinstripe Atelier Camp Shirt',
+      category: 'shirts',
+      categoryLabel: 'Shirts & Tops',
+      price: 108.00,
+      discountPercent: 0,
+      sku: 'NX-SH-0003',
+      stock: 24,
+      sizes: ['S', 'M', 'L', 'XL'],
+      image: 'rail_assets/shirts_cutouts/brown_short_front.png',
+      frontView: 'rail_assets/shirts_cutouts/brown_short_front.png',
+      sideView: 'rail_assets/shirts_cutouts/brown_short_side.png',
+      hangerType: 'master_front_hanger_official.png',
+      hangerDefault: true,
+      description: 'Breathable woven espresso stripe short-sleeve camp shirt tailored with clean fluid drape.',
+      badge: 'Runway Edit',
+      createdAt: '2026-11-20T10:30:00.000Z'
+    },
+    {
+      id: 'seed-shirt-blue-plaid',
+      title: 'Archive Brushed Plaid Oversized Shirt',
+      category: 'shirts',
+      categoryLabel: 'Shirts & Tops',
+      price: 90.00,
+      discountPercent: 0,
+      sku: 'NX-SH-0004',
+      stock: 20,
+      sizes: ['S', 'M', 'L', 'XL'],
+      image: 'rail_assets/shirts_cutouts/blue_plaid_front.png',
+      frontView: 'rail_assets/shirts_cutouts/blue_plaid_front.png',
+      sideView: 'rail_assets/shirts_cutouts/blue_plaid_side.png',
+      hangerType: 'master_front_hanger_official.png',
+      hangerDefault: true,
+      description: 'Soft-brushed check flannel cut in a relaxed street block with horn-style buttons.',
+      badge: 'Atelier Piece',
+      createdAt: '2026-11-20T10:45:00.000Z'
+    },
     // --- TROUSERS & DENIM (RAIL COMPATIBLE) ---
     {
       id: 'trouser-black-denim',
@@ -259,15 +336,20 @@
     }
   } catch(e) {}
 
+  // In-memory catalog cache prevents QuotaExceededError (mobile/private mode) from blocking UI hydration
+  let memoryCatalog = null;
+  let syncInFlight = false;
+
   // Engine Implementation
   const NexusCatalog = {
     // Cloud API Synchronization
     syncWithCloud: function() {
-      if (typeof fetch === 'undefined') return;
+      if (typeof fetch === 'undefined' || syncInFlight) return;
+      syncInFlight = true;
       fetch('/api/products')
         .then(res => res.json())
         .then(data => {
-          if (Array.isArray(data)) {
+          if (Array.isArray(data) && data.length > 0) {
             const current = this.getAll();
             if (JSON.stringify(current) !== JSON.stringify(data)) {
               console.log('[NexusCatalog] Synced ' + data.length + ' pieces from MongoDB Atlas cloud!');
@@ -275,44 +357,58 @@
             }
           }
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          syncInFlight = false;
+        });
     },
 
-    // Read all products from localStorage or initialize with seed
+    // Read all products from memory/localStorage or initialize with seed
     getAll: function() {
+      if (Array.isArray(memoryCatalog) && memoryCatalog.length > 0) {
+        return memoryCatalog;
+      }
       try {
         const stored = localStorage.getItem(STORAGE_KEY);
         if (stored) {
           const parsed = JSON.parse(stored);
           if (Array.isArray(parsed) && parsed.length > 0) {
+            memoryCatalog = parsed;
             return parsed;
           }
         }
       } catch (e) {
         console.warn('NexusCatalog: Error reading localStorage, using defaults', e);
       }
+      memoryCatalog = DEFAULT_PRODUCTS;
       this.saveAll(DEFAULT_PRODUCTS, false);
       return DEFAULT_PRODUCTS;
     },
 
-    // Save full catalog & broadcast
+    // Save full catalog & broadcast (never let localStorage QuotaExceededError block event dispatch)
     saveAll: function(items, syncToCloud = false) {
+      memoryCatalog = Array.isArray(items) ? items : DEFAULT_PRODUCTS;
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(memoryCatalog));
         localStorage.setItem('nexus_catalog_sync_time', Date.now().toString());
-        window.dispatchEvent(new CustomEvent('nexus_catalog_updated', { detail: { items: items } }));
+      } catch (e) {
+        console.warn('NexusCatalog: localStorage quota exceeded, continuing with in-memory catalog', e);
+      }
+
+      try {
+        window.dispatchEvent(new CustomEvent('nexus_catalog_updated', { detail: { items: memoryCatalog } }));
         if (catalogBroadcast) {
-          catalogBroadcast.postMessage({ type: 'catalog_updated', count: items.length, time: Date.now() });
+          catalogBroadcast.postMessage({ type: 'catalog_updated', count: memoryCatalog.length, time: Date.now() });
         }
         if (syncToCloud && typeof fetch !== 'undefined') {
           fetch('/api/db/sync-local', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ items: items })
+            body: JSON.stringify({ items: memoryCatalog })
           }).catch(() => {});
         }
       } catch (e) {
-        console.error('NexusCatalog: Error saving to localStorage', e);
+        console.error('NexusCatalog: Error dispatching update', e);
       }
     },
 
@@ -959,13 +1055,12 @@
       });
     }
 
-    // Periodic background cloud sync every 5 seconds
+    // Periodic background cloud sync every 30 seconds (without flooding slow mobile links)
     setInterval(function() {
       NexusCatalog.syncWithCloud();
-    }, 5000);
+    }, 30000);
 
     NexusCatalog.syncWithCloud();
-    setTimeout(() => NexusCatalog.syncWithCloud(), 800);
   }
 
 })(typeof window !== 'undefined' ? window : (typeof global !== 'undefined' ? global : this));

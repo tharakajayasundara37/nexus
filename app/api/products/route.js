@@ -2,13 +2,16 @@ import { NextResponse } from 'next/server';
 const { connectToMongo, getMongoStatus } = require('../../../lib/mongodb');
 const { Product } = require('../../../lib/models');
 const { saveBase64Image } = require('../../../lib/upload-helper');
+const { serializeProduct } = require('../../../lib/product-serializer');
 
-export async function GET() {
+export async function GET(req) {
   try {
+    const { searchParams } = new URL(req.url);
+    const full = searchParams.get('full') === '1';
     await connectToMongo();
     if (getMongoStatus().connected) {
-      const products = await Product.find().sort({ createdAt: -1 });
-      return NextResponse.json(products);
+      const products = await Product.find().sort({ createdAt: -1 }).lean();
+      return NextResponse.json(products.map((p) => serializeProduct(p, full)));
     }
     return NextResponse.json({ offline: true, message: 'MongoDB offline, using local store' });
   } catch (err) {
@@ -87,7 +90,7 @@ export async function POST(req) {
         }
       }
 
-      return NextResponse.json({ success: true, product: newProduct }, { status: 201 });
+      return NextResponse.json({ success: true, product: serializeProduct(newProduct) }, { status: 201 });
     }
 
     return NextResponse.json({ success: true, product: data, offline: true });

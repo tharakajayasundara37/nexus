@@ -2,11 +2,13 @@ import { NextResponse } from 'next/server';
 const { connectToMongo, getMongoStatus } = require('../../../../lib/mongodb');
 const { Product } = require('../../../../lib/models');
 const { saveBase64Image } = require('../../../../lib/upload-helper');
+const { serializeProduct, stripProxyImageFields } = require('../../../../lib/product-serializer');
 
 export async function PUT(req, { params }) {
   try {
     const { id: prodId } = await params;
     const updates = await req.json();
+    stripProxyImageFields(updates);
     if (updates.frontView) updates.frontView = saveBase64Image(updates.frontView, 'hanger_front');
     if (updates.sideView) updates.sideView = saveBase64Image(updates.sideView, 'hanger_side');
     if (updates.image) updates.image = saveBase64Image(updates.image, 'garment');
@@ -19,7 +21,7 @@ export async function PUT(req, { params }) {
     await connectToMongo();
     if (getMongoStatus().connected) {
       const updated = await Product.findOneAndUpdate({ id: prodId }, { $set: updates }, { new: true, upsert: true });
-      return NextResponse.json({ success: true, product: updated });
+      return NextResponse.json({ success: true, product: serializeProduct(updated) });
     }
     return NextResponse.json({ success: true, offline: true });
   } catch (err) {
